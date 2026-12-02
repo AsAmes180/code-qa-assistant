@@ -1,0 +1,31 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+sqlalchemy>=2.0
+psycopg[binary]>=3.1
+pydantic>=2.6
+PyJWT>=2.8
+bcrypt>=4.1
+cryptography>=42.0
+openai>=1.30
+python-multipart>=0.0.9
+python-dotenv>=1.0
+# MCP 客户端（v0.21）：Agent 经 /mcp 调用工具那一跳用同步 httpx，不引 async SDK
+httpx>=0.27
+alembic>=1.13
+celery>=5.4
+redis>=5.0
+# ---- M4 语义索引：向量检索 + tree-sitter 符号解析（语法包静态打包，离线可用） ----
+numpy>=1.26
+tree-sitter>=0.23
+tree-sitter-python>=0.23
+tree-sitter-javascript>=0.23
+tree-sitter-typescript>=0.23
+tree-sitter-go>=0.23
+tree-sitter-java>=0.23
+tree-sitter-c-sharp>=0.23
+tree-sitter-c>=0.23
+tree-sitter-cpp>=0.23
+tree-sitter-php>=0.23
+tree-sitter-ruby>=0.23
+tree-sitter-kotlin>=1.0
+tree-sitter-rust>=0.23

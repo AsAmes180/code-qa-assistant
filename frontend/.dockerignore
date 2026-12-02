@@ -1,0 +1,21 @@
+# 构建上下文排除项：没有这个文件时 `COPY . .` 会把宿主机的 node_modules
+# 一起复制进镜像，覆盖 npm install 装好的 Linux 依赖（esbuild/rollup 的平台
+# 二进制不匹配），在群晖等 Linux 构建机上会直接构建失败；同时上下文会膨胀
+# 200MB+，低配 NAS 上传/构建都很慢。
+node_modules
+dist
+dist-ssr
+*.local
+*.log
+npm-debug.log*
+yarn-error.log*
+.vite
+tsconfig.tsbuildinfo
+
+# 编辑器与版本控制
+.git
+.gitignore
+.vscode
+.idea
+.DS_Store
+Thumbs.db

@@ -1,0 +1,149 @@
+# ============================================================================
+# 容器日志驱动：二选一，默认走「界面优先」（下方 json-file 段落保持注释）
+# ----------------------------------------------------------------------------
+# 宿主机的 Docker daemon 可能不是默认的 `json-file`——部分 NAS 发行版用自家驱动
+# （如 `db`），并把它绑定到图形界面的「日志」页；这种情况下只有该驱动能在界面看，
+# 而 `docker compose logs` 会报 no logs available。一个容器只能有一种驱动，二者互斥。
+#
+# 现状：不指定驱动 → 容器继承宿主机默认驱动
+#   ✅ 图形界面的日志页可看（部分发行版还能直接导出）
+#   ❌ 若宿主机默认不是 json-file，`docker compose logs` 不可用
+#   ✅ 轮转交给宿主机的日志机制接管，无需在此配 max-size
+#
+# 想切到「CLI 优先」（json-file，带 3×10MB 上限）：
+#   1) 取消下面 x-logging 段、以及每个服务里 `# logging: *default-logging` 的注释；
+#   2) docker compose up -d    ← 日志驱动在**创建容器时**固定，必须重建容器才生效
+#      （数据都在 db_data / app_data 卷里，重建不动数据）
+#   3) 之后界面日志页会显示「无可用日志」，改在 SSH 看：
+#        docker compose logs -f --tail 100 backend
+#   反向切回「界面优先」：把上述改动再注释掉，同样 docker compose up -d。
+#
+# x-logging: &default-logging
+#   driver: json-file
+#   options:
+#     max-size: "10m"
+#     max-file: "3"
+# ============================================================================
+
+services:
+  db:
+    # pgvector/pgvector 与 postgres:16 同为 PG16，额外带 vector 扩展。
+    # 数据卷 db_data 直接复用，无需迁移数据目录。
+    # 语义检索会用它做余弦近邻（检索表 code_chunk_vectors，启动时自动建）。
+    # 换回 postgres:16-alpine 也能启动（应用自动降级为 numpy 全量扫描）。
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    # logging: *default-logging   # 切到 json-file（CLI 优先）时取消注释，见文件头说明
+    environment:
+      POSTGRES_USER: codeqa
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-codeqa_db_pass}
+      POSTGRES_DB: codeqa
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U codeqa"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      args:
+        # 国内网络构建必传：官方 pypi 直连经常超时。
+        # 在 .env 写 PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple 即全局生效。
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        # 同理：apt 装系统包走 Debian 官方源也常 502/限速，可传国内镜像（host/路径形式）。
+        # 在 .env 写 APT_MIRROR=mirrors.aliyun.com/debian 即生效；留空走官方源。
+        APT_MIRROR: ${APT_MIRROR:-}
+    restart: unless-stopped
+    # logging: *default-logging   # 切到 json-file（CLI 优先）时取消注释，见文件头说明
+    # 分析任务可能正在落库，给 30s 缓冲；SSE 长连接会被一并断开，前端有重连逻辑
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://codeqa:${DB_PASSWORD:-codeqa_db_pass}@db:5432/codeqa
+      # 默认 inline：分析在 API 进程内跑，SSE 进度与「取消」才可用。
+      # 改成 celery 会投递到 Redis、由 worker 容器执行，而进度事件总线与取消标记
+      # 都在 API 进程内存里——那样页面收不到实时进度、取消也不生效（见设计文档 §10）。
+      # 要用多 worker 时：TASK_QUEUE=celery 并 `--profile celery up -d`。
+      TASK_QUEUE: ${TASK_QUEUE:-inline}
+      REDIS_URL: redis://redis:6379/0
+      # 必须显式设置：它同时保护 JWT、LLM API Key 与 SSH 私钥
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY 未设置。请先生成：python -c "import secrets;print(secrets.token_hex(32))" 并写入 .env}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      APP_ENV: ${APP_ENV:-prod}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+      DATA_DIR: /app/data
+      # MCP 相关变量**刻意不在这里透传**：
+      # 开关已移入「系统设置 → Agent 工具通道」，由数据库决定（即时生效、无需重启），
+      # 环境变量只剩「没设置过时的初始值」这一职责，且优先级低于界面值。
+      # 在这里再写一行 TOOL_TRANSPORT 只会制造第二个真相来源——同一个开关两处可改，
+      # 排查时无法判断到底哪边赢了。确需在部署期预置，请显式加回并使用
+      # `TOOL_TRANSPORT: ${TOOL_TRANSPORT:-local}`，同时记得：
+      # compose 的 .env 只做 ${} 插值、**不会自动注入容器**，environment 是白名单。
+    volumes:
+      - app_data:/app/data
+    expose:
+      - "8000"
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # logging: *default-logging   # 切到 json-file（CLI 优先）时取消注释，见文件头说明
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # 分析任务 worker：与 backend 共享代码与数据卷（镜像仓库 / 工作副本 / 上传文件）
+  #
+  # 默认**不启动**（profiles: celery）：inline 模式下任务在 API 进程内执行，起了也没用。
+  # 启用方式：TASK_QUEUE=celery docker compose --profile celery up -d
+  # 注意：celery 模式下进度事件与取消标记跨进程不可见，前端只能拿到终态。
+  worker:
+    profiles: ["celery"]
+    build: ./backend
+    restart: unless-stopped
+    # logging: *default-logging   # 切到 json-file（CLI 优先）时取消注释，见文件头说明
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: celery -A app.tasks worker --loglevel=info --concurrency=2
+    environment:
+      DATABASE_URL: postgresql+psycopg://codeqa:${DB_PASSWORD:-codeqa_db_pass}@db:5432/codeqa
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY 未设置}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      APP_ENV: ${APP_ENV:-prod}
+      DATA_DIR: /app/data
+      TASK_QUEUE: celery
+      REDIS_URL: redis://redis:6379/0
+      # MCP 开关同样不在此透传：worker 与 backend 读同一个 system_settings，
+      # 开关只有一处真相来源，两条路径不会出现配置分叉。
+    volumes:
+      - app_data:/app/data
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    # logging: *default-logging   # 切到 json-file（CLI 优先）时取消注释，见文件头说明
+    depends_on:
+      - backend
+    ports:
+      - "${WEB_PORT:-8080}:80"
+
+volumes:
+  db_data:
+  app_data:

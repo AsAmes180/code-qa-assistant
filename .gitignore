@@ -1,0 +1,15 @@
+node_modules
+dist
+data
+coverage
+*.tsbuildinfo
+__pycache__
+*.pyc
+.env
+.venv
+
+# 本地备份与数据库导出：含内网地址、加密后的密钥与业务数据，绝不能入库
+backups/
+*.sql
+*.sql.gz
+*.db.bak.*

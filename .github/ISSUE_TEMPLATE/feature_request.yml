@@ -1,0 +1,30 @@
+name: 功能建议
+description: 提一个能力增强或新场景
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 场景
+      description: 你在什么情况下需要它？现有功能为什么不够？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的行为
+      description: 描述你希望系统怎么表现（界面、接口或行为均可）
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 你考虑过的替代方案
+      description: 例如现有的配置项、脚本绕过方式等
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: 是否愿意参与
+      options:
+        - label: 我可以提交 PR
+        - label: 我可以提供测试用例或复现场景

@@ -1,0 +1,58 @@
+name: 问题反馈
+description: 报告一个可复现的问题（不要用于安全漏洞，见 SECURITY.md）
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先搜索是否已有同类 issue。
+        **安全漏洞请走 [SECURITY.md](../SECURITY.md) 的私密渠道**，不要发在公开 issue 里。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 现象
+      description: 发生了什么？期望是什么？
+      placeholder: 点「同步」后项目一直显示同步中，接口返回 500。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 产品/项目管理 → 添加项目（SSH 地址）
+        2. 配置 Deploy Key 后点「测试连接」→ 成功
+        3. 点「同步」→ 卡片一直转圈，backend 日志出现 Traceback
+    validations:
+      required: true
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: 部署方式
+      options:
+        - docker compose（生产）
+        - 本地开发（SQLite 演示库）
+        - 本地开发（本地 PostgreSQL）
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / 提交号
+      description: 页面右下角或 `git rev-parse --short HEAD`
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: 请先脱敏（去掉 IP、域名、Key、客户名称）
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已确认这不是安全漏洞（或已按 SECURITY.md 私密上报）
+          required: true
+        - label: 日志中不含真实密钥与客户信息
+          required: true

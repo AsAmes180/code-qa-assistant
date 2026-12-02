@@ -1,0 +1,27 @@
+# 构建上下文排除项。backend/data 在开发机上可能已有数 GB 的仓库镜像与工作
+# 副本（实测 3.4GB），.venv 也有 200MB+；不排除的话 docker 会把它们全部传给
+# daemon，群晖上构建会慢到超时。这些目录本来也不在 Dockerfile 的 COPY 列表里。
+.venv
+venv
+data
+*.db
+*.sqlite3
+*.db-journal
+
+__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# 密钥文件绝不能进入构建上下文
+.env
+.env.*
+!.env.example
+
+.git
+.gitignore
+.vscode
+.idea
+.DS_Store
+Thumbs.db

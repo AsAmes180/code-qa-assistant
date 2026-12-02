@@ -1,0 +1,186 @@
+/* 全局基础样式：去掉浏览器默认外边距，避免页面四周出现一圈"空隙" */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 应用外壳：整体高度锁定为视口，滚动交给内部容器，页面本身不再出现纵向滚动条 */
+.app-shell {
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* 左侧导航自身可滚动（菜单过长时） */
+.app-sider {
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* 内容区：仅在内容超出时出现滚动条 */
+.app-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px;
+}
+
+/* ---------- 统一滚动条样式（全局：内容区 / 消息流 / 表格 / 代码块 / 下拉列表） ----------
+   目标：细、圆角、浅灰、无边框轨道；hover 时加深提示可拖拽。
+   Chrome/Edge 走 ::-webkit-scrollbar；Firefox 走 scrollbar-width/color。
+   注意：Chrome 121+ 同时支持两套，若同时声明标准属性会覆盖伪元素样式，
+   故标准属性用 @supports not selector(::-webkit-scrollbar) 隔离给 Firefox。 */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;                                /* Firefox：细滚动条 */
+    scrollbar-color: rgba(0, 0, 0, 0.18) transparent;     /* Firefox：滑块 / 轨道 */
+  }
+  .app-sider {
+    scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+  }
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  /* 2px 透明边框 + background-clip 让滑块看起来只有 4px 宽，更精致 */
+  background: rgba(0, 0, 0, 0.16);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: 8px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.32);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:active {
+  background: rgba(0, 0, 0, 0.42);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* 左侧深色导航：滑块需反相为浅色，否则在深底上不可见 */
+.app-sider::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.24);
+  background-clip: padding-box;
+}
+.app-sider::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.42);
+  background-clip: padding-box;
+}
+
+/* 代码块内横向滚动：滑块略深一点，与浅灰底 #f6f8fa 区分 */
+pre::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.22);
+  background-clip: padding-box;
+}
+
+/* antd 表格：组件自身为兼容 Firefox 在 `.ant-table-wrapper .ant-table` 上声明了
+   scrollbar-color/width（可继承，且样式注入晚于本文件），在 Chrome 121+ 会让标准
+   样式覆盖 ::-webkit-scrollbar，导致表格内滚动条退回系统默认粗条。
+   这里用同等层级的更强选择器 + !important 重置为 auto，让全局精细样式生效；
+   Firefox 仍走 @supports 内的细条声明。 */
+.ant-table-wrapper .ant-table,
+.ant-table-wrapper .ant-table-body,
+.ant-table-wrapper .ant-table-content,
+.ant-table-wrapper .ant-table-body-inner,
+.ant-table-wrapper .ant-table-sticky-scroll {
+  scrollbar-color: auto !important;
+  scrollbar-width: auto !important;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .ant-table-wrapper .ant-table,
+  .ant-table-wrapper .ant-table-body,
+  .ant-table-wrapper .ant-table-content,
+  .ant-table-wrapper .ant-table-body-inner {
+    scrollbar-width: thin !important;
+    scrollbar-color: rgba(0, 0, 0, 0.18) transparent !important;
+  }
+}
+
+/* antd 固定列表格的"假滚动条"：保留其轨道，仅把滑块做成圆角细条 */
+.ant-table-sticky-scroll-bar {
+  height: 6px !important;
+  border-radius: 6px;
+  background-color: rgba(0, 0, 0, 0.2) !important;
+}
+.ant-table-sticky-scroll-bar:hover,
+.ant-table-sticky-scroll-bar-active {
+  background-color: rgba(0, 0, 0, 0.36) !important;
+}
+
+/* ---------- 表头列宽拖拽（ResizableTable / react-resizable） ---------- */
+.rt-wrap {
+  width: 100%;
+}
+/* 手柄用绝对定位贴着列右边界，单元格需是定位上下文 */
+.rt-wrap .ant-table-thead > tr > th {
+  position: relative;
+}
+/* 拖拽热区：覆盖整个表头高度、右边界内侧 9px，hover 显蓝色竖线 */
+.rt-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 1px;
+  cursor: col-resize;
+  z-index: 3;
+  user-select: none;
+}
+/* react-resizable 会在 handle 上追加 react-resizable-handle-e，这里统一兜底定位 */
+.rt-handle.react-resizable-handle,
+.rt-handle.react-resizable-handle-e {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 9px;
+  margin: 0;
+  padding: 0 1px 0 0;
+  background: none;
+  transform: none;
+}
+.rt-handle-bar {
+  width: 2px;
+  height: 60%;
+  border-radius: 1px;
+  background: transparent;
+  transition: background 0.15s;
+}
+.rt-handle:hover .rt-handle-bar,
+.rt-handle:active .rt-handle-bar {
+  background: #1677ff;
+}
+/* 拖拽时整表禁止选中，避免拖出蓝色文字选区 */
+.rt-wrap .ant-table-thead {
+  user-select: none;
+}
+
+/* 提问列表：与上方选择器当前 产品/项目/分支 一致的行高亮 */
+.ant-table-row.ask-row-active > td {
+  background: #e6f4ff;
+}
+.ant-table-row.ask-row-active:hover > td {
+  background: #d6ebff;
+}
