@@ -206,11 +206,43 @@ function ReportView() {
         </Col>
       </Row>
 
+      <Row gutter={16} style={{ marginTop: 16 }}>
+        <Col span={8}>
+          <Card size="small">
+            <Statistic title="工具调用成功率" value={pct(data?.tools.success_rate)} />
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              共 {data?.tools.calls ?? 0} 次调用（重复调用不计为失败）
+            </Text>
+          </Card>
+        </Col>
+        <Col span={8}>
+          <Card size="small">
+            <Statistic title="参数错误率" value={pct(data?.tools.invalid_argument_rate)} />
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              上升说明模型对工具 schema 的理解变模糊，优先检查提示词
+            </Text>
+          </Card>
+        </Col>
+        <Col span={8}>
+          <Card size="small">
+            <Statistic
+              title="平均工具耗时"
+              value={data?.tools.avg_duration_ms ?? "—"}
+              suffix={data?.tools.avg_duration_ms != null ? "ms" : undefined}
+            />
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              单次工具执行（不含模型推理）
+            </Text>
+          </Card>
+        </Col>
+      </Row>
+
       <Card size="small" title="指标口径" style={{ marginTop: 16 }}>
         <ul style={{ margin: 0, paddingLeft: 20, color: "#888", fontSize: 12, lineHeight: 1.8 }}>
           <li>完成率：done 状态提问 / 全部提问（含会话内每轮追问）。</li>
           <li>引用校验通过率：结论中「文件 + 行号」回查真实代码的通过比例（分析时写入 citation_check 字段）。</li>
           <li>一轮解决率：会话第一轮分析后用户未再追问的比例；多轮追问可能是深挖，也可能是首轮未答准。</li>
+          <li>工具调用成功率 / 参数错误率：从过程快照的 tool 事件聚合；参数错误含非法 JSON 与 schema 校验失败。</li>
           <li>反馈率：收到用户反馈的分析轮占已完成分析轮的比例（good/partial/bad 在对话页结论下方提交）。</li>
           <li>会话性回应（answer_type=chat）不计入分析类统计；测试集跑批生成的提问不计入本页全部口径。</li>
         </ul>

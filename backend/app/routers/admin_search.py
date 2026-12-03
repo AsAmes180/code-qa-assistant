@@ -303,6 +303,30 @@ def quality_summary(
     single_round = sum(1 for n in conv_rounds.values() if n == 1)
     multi_round = sum(1 for n in conv_rounds.values() if n > 1)
 
+    # 步骤级指标：从 progress_json 里的 tool 事件直接聚合（免费，trace 已经有了）。
+    # 这两个指标常能先于结果指标暴露劣化：参数错误率上升 = 新提示词让模型对
+    # 工具 schema 的理解变模糊；工具成功率下降 = 检索链路或上游出问题。
+    tool_calls = tool_ok = tool_invalid = 0
+    tool_durations: list[int] = []
+    for q in questions:
+        if not q.progress_json:
+            continue
+        try:
+            events = json.loads(q.progress_json)
+        except (TypeError, ValueError):
+            continue
+        for ev in events if isinstance(events, list) else []:
+            if not isinstance(ev, dict) or ev.get("type") != "tool":
+                continue
+            tool_calls += 1
+            if ev.get("ok", True):
+                tool_ok += 1
+            if ev.get("error_type") in ("invalid_arguments", "invalid_json"):
+                tool_invalid += 1
+            dur = ev.get("duration_ms")
+            if isinstance(dur, (int, float)):
+                tool_durations.append(int(dur))
+
     # 用户反馈分布（bad case 标注）：窗口按反馈时间（feedback.updated_at）算
     fb_rows = (
         db.query(QuestionFeedback)
@@ -341,6 +365,15 @@ def quality_summary(
         "avg_rounds": round(rounds_total / total, 2) if total else None,
         "avg_duration_seconds": round(duration_seconds / duration_samples, 1)
         if duration_samples else None,
+        # 步骤级工具指标（从过程快照聚合，无需额外埋点）
+        "tools": {
+            "calls": tool_calls,
+            "success_rate": round(tool_ok / tool_calls, 4) if tool_calls else None,
+            "invalid_argument_rate": round(tool_invalid / tool_calls, 4)
+            if tool_calls else None,
+            "avg_duration_ms": round(sum(tool_durations) / len(tool_durations), 1)
+            if tool_durations else None,
+        },
         "conversations": {
             "total": conv_total,
             "single_round": single_round,

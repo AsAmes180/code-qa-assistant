@@ -23,6 +23,7 @@
 import json
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -177,6 +178,64 @@ TOOLS_SPEC = [
         },
     },
 ]
+
+
+# 工具参数在执行前做一层浅校验（schema 只有一两个必填项 + 标量，不值得引 jsonschema）。
+# 目的不是「拒绝非法调用」，而是给模型一句**能照着改**的人话提示——
+# 裸异常或一个空结果只会让它换个关键词再试一次，白烧一轮 token。
+_TOOL_PARAMS = {
+    spec["function"]["name"]: spec["function"]["parameters"]
+    for spec in TOOLS_SPEC
+}
+
+
+def validate_tool_args(name: str, args: dict) -> str | None:
+    """返回人话错误提示；None 表示参数合法。"""
+    schema = _TOOL_PARAMS.get(name)
+    if not schema or not isinstance(args, dict):
+        return None
+    props = schema.get("properties", {})
+    for key in schema.get("required", []):
+        if key not in args or args[key] in (None, ""):
+            hint = props.get(key, {}).get("description", "")
+            return f"缺少必填参数 {key}。建议：{hint}" if hint else f"缺少必填参数 {key}"
+    for key, value in args.items():
+        if key not in props:
+            return f"未知参数 {key}，允许的参数为 {list(props)}。请按工具说明重新调用"
+        want = props[key].get("type")
+        # type(v) is int 而非 isinstance：bool 是 int 的子类，不能当行号传
+        ok = {
+            "string": lambda v: isinstance(v, str),
+            "integer": lambda v: type(v) is int,
+            "number": lambda v: type(v) in (int, float),
+            "boolean": lambda v: type(v) is bool,
+            "array": lambda v: isinstance(v, list),
+            "object": lambda v: isinstance(v, dict),
+        }.get(want)
+        if ok and not ok(value):
+            return f"参数 {key} 应为 {want}，实际收到 {type(value).__name__}。请修正后重试"
+    return None
+
+
+def tool_outcome(text: str, *, ok: bool = True, error_type: str | None = None,
+                 duration_ms: int = 0) -> dict:
+    """工具执行结果信封：文本给模型，另外三个字段给进度事件与质量报表。"""
+    return {"text": text, "ok": ok, "error_type": error_type,
+            "duration_ms": int(duration_ms)}
+
+
+def clip_tool_result(text: str) -> str:
+    """回灌前硬截断，并**明确告诉模型被截了**。
+
+    静默截断是幻觉的常见来源：模型以为内容就这么点，基于半截代码下结论。
+    末尾的提示让它知道可以按需 read_file 重读具体行范围。
+    """
+    if len(text) <= TOOL_RESULT_MAX_CHARS:
+        return text
+    return (
+        text[:TOOL_RESULT_MAX_CHARS]
+        + f"\n…[已截断，原始长度 {len(text)} 字符；如需细节请用 read_file 按行范围重读]"
+    )
 
 
 class AnalysisError(Exception):
@@ -340,16 +399,48 @@ def _format_search_hits(hits: list[dict]) -> str:
 #
 # 成本策略（结果截断、去重指纹、折叠）全部留在这个外壳之外的主循环里——
 # 那是消费者的账，不该随着「工具怎么被提供」而改变。
-def run_tool(ctx: ToolContext, name: str, args: dict) -> str:
+def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:
+    """执行一次工具调用，返回「文本 + 状态 + 错误分类 + 耗时」信封。
+
+    错误分类有两个用途：给模型一句可执行的 hint（如 permission 明确「不要重试」），
+    以及给质量报表统计步骤级指标（工具成功率、参数错误率、平均耗时）。
+    """
+    t0 = time.monotonic()
+    err = validate_tool_args(name, args)
+    if err:
+        return tool_outcome(f"[参数错误] {err}", ok=False,
+                            error_type="invalid_arguments")
     try:
         if getattr(ctx, "mcp_handle", ""):
             from . import mcp_client
-            return mcp_client.call_tool(ctx, name, args)
-        return run_tool_local(ctx, name, args)
+            text = mcp_client.call_tool(ctx, name, args)
+        else:
+            text = run_tool_local(ctx, name, args)
+    except TimeoutError:
+        return tool_outcome(
+            "[工具错误/timeout] 调用超时，请缩小查询范围或换更精确的关键词。",
+            ok=False, error_type="timeout",
+            duration_ms=int((time.monotonic() - t0) * 1000))
+    except PermissionError:
+        # 必须明确写「不要重试」，否则模型会礼貌地重试三次，延迟直接乘三倍
+        return tool_outcome(
+            "[工具错误/permission] 无权限访问该资源，不要重试，请换其他工具或向用户说明。",
+            ok=False, error_type="permission",
+            duration_ms=int((time.monotonic() - t0) * 1000))
     except Exception as e:  # noqa: BLE001
-        # 两条路径的错误形态必须一致：模型看到的是同一句「工具执行出错: …」，
-        # 它无需知道背后是进程内函数还是 HTTP 调用。
-        return f"工具执行出错: {sanitize_error(str(e), 300)}"
+        return tool_outcome(
+            f"[工具错误/internal] {sanitize_error(str(e), 300)}。可换一种检索方式。",
+            ok=False, error_type="internal",
+            duration_ms=int((time.monotonic() - t0) * 1000))
+
+    duration = int((time.monotonic() - t0) * 1000)
+    # run_tool_local 内部把异常转成了带分类前缀的文本，这里据此还原状态。
+    if text.startswith("[工具错误/"):
+        etype = text[len("[工具错误/"):].split("]", 1)[0]
+        return tool_outcome(text, ok=False, error_type=etype, duration_ms=duration)
+    if text.startswith("工具执行出错:") or text.startswith("未知工具:"):
+        return tool_outcome(text, ok=False, error_type="internal", duration_ms=duration)
+    return tool_outcome(text, duration_ms=duration)
 
 
 # 工具分发器（本地实现）：把模型给的 name + 参数翻译成一次本地操作，
@@ -375,16 +466,21 @@ def run_tool_local(ctx: ToolContext, name: str, args: dict) -> str:
                 int(args.get("end", 0) or 0),
             )
             if "error" in res:
-                return res["error"]
+                return (f"[工具错误/invalid_arguments] {res['error']}。"
+                        "建议用 list_files 确认路径后重试")
             return f"[{res['file']} 共{res['total_lines']}行，显示 {res['line_start']}-{res['line_end']}]\n{res['content']}"
         if name == "list_files":
             items = list_files(ctx.root, args.get("dir", ""))
             return "\n".join(items) if items else "（目录不存在或为空）"
-        return f"未知工具: {name}"
+        return f"[工具错误/unknown_tool] 未知工具 {name}，可用工具：search_code / semantic_search / find_symbol / read_file / list_files"
+    except TimeoutError:
+        return "[工具错误/timeout] 调用超时，请缩小查询范围或换更精确的关键词。"
+    except PermissionError:
+        return "[工具错误/permission] 无权限访问该资源，不要重试，请换其他工具或向用户说明。"
     except Exception as e:  # noqa: BLE001
         # 工具异常文本会进 progress 事件、落进 progress_json 并原样喂给模型，
         # 上游 SDK 的报错可能带内网地址/账号信息，必须按统一口径脱敏。
-        return f"工具执行出错: {sanitize_error(str(e), 300)}"
+        return f"[工具错误/internal] {sanitize_error(str(e), 300)}。可换一种检索方式。"
 
 
 # 语义检索工具：核心是三级降级，任何情况下都给模型一个可执行的下一步。
@@ -856,6 +952,9 @@ def _repeat_note(name: str, args: dict, first_round: int) -> str:
 _NEW_INFO_NEGATIVE = (
     "（无匹配结果", "工具执行出错", "（目录不存在或为空", "（未找到该符号",
     "（索引中没有匹配内容", "语义检索未启用", "语义检索暂不可用", "尚未建立语义索引",
+    # 参数/工具错误统一分类后也要算「无新信息」，否则错误轮会被误判成有产出，
+    # 连续无新信息的提前收尾就永远触发不了
+    "[参数错误]", "[工具错误/", "未知工具:", "（工具未执行）",
 )
 
 
@@ -1096,7 +1195,8 @@ def analyze_question(project, branch: str, content: str, cfg: LlmConfig,
     - {"kind": "round_start", "round": n, "commentary": 模型本轮思路,
        "tools": [{"name": 工具名, "brief": 参数摘要}, ...]}
     - {"kind": "tool_result", "round": n, "name": 工具名,
-       "brief": 参数摘要, "summary": 结果摘要}
+       "brief": 参数摘要, "summary": 结果摘要,
+       "ok": 是否成功, "duration_ms": 耗时, "error_type": 错误分类或 None}
     以上过程事件都会额外带 "tokens"：当前累计消耗（含本轮已返回的调用），
     便于前端在分析过程中展示实时 token 增长，而不是只在结束时一次性出现。
     （answer_delta 是流式正文的高频事件，此时累计值不变，故不重复携带。）
@@ -1229,12 +1329,15 @@ def analyze_question(project, branch: str, content: str, cfg: LlmConfig,
                 final_text = msg.content or ""
                 break
             # 先解析全部工具参数（供进度回调与执行共用）
+            # JSON 解析失败不能悄悄当空参数执行——那只会得到「无匹配结果」让模型瞎猜
             calls = []
+            parse_bad: set[str] = set()
             for tc in msg.tool_calls:
                 try:
                     args = json.loads(tc.function.arguments or "{}")
                 except json.JSONDecodeError:
                     args = {}
+                    parse_bad.add(tc.id)
                 calls.append((tc, args))
             # 透出本轮信息：模型思路 + 计划调用的工具 + 本轮这次调用的输入/输出
             # （input_tokens 逐轮上涨说明上下文在膨胀，前端可据此定位「第几轮开始失控」）
@@ -1251,13 +1354,21 @@ def analyze_question(project, branch: str, content: str, cfg: LlmConfig,
             })
             # 去重：同一工具 + 同一参数的重复调用只回占位，不再回灌内容。
             # 本地执行本身很便宜，贵的是「结果又进上下文并被后续每轮重发」。
-            results: dict[str, str] = {}
+            results: dict[str, dict] = {}
             pending: list[tuple] = []
             for tc, args in calls:
+                if tc.id in parse_bad:
+                    results[tc.id] = tool_outcome(
+                        "[参数错误] arguments 不是合法 JSON，请按工具 schema 重新调用。",
+                        ok=False, error_type="invalid_json")
+                    continue
                 key = _call_key(tc.function.name, args)
                 prev = seen_calls.get(key)
                 if prev is not None:
-                    results[tc.id] = _repeat_note(tc.function.name, args, prev)
+                    # 重复调用不是「工具失败」，不拉低成功率，但标出来便于观察兜圈
+                    results[tc.id] = tool_outcome(
+                        _repeat_note(tc.function.name, args, prev),
+                        ok=True, error_type="repeated")
                 else:
                     seen_calls[key] = i + 1
                     pending.append((tc, args))
@@ -1277,7 +1388,10 @@ def analyze_question(project, branch: str, content: str, cfg: LlmConfig,
 
             new_info = False
             for tc, args in calls:
-                result = results.get(tc.id, "（工具未执行）")
+                outcome = results.get(
+                    tc.id, tool_outcome("（工具未执行）", ok=False,
+                                        error_type="not_executed"))
+                result = outcome["text"]
                 # 折叠后重读同一范围：这笔体积又回到了上下文里，计入重读账
                 if _call_key(tc.function.name, args) in folded_keys:
                     fold_reread_chars += len(result)
@@ -1295,8 +1409,12 @@ def analyze_question(project, branch: str, content: str, cfg: LlmConfig,
                     "name": tc.function.name,
                     "brief": _tool_brief(tc.function.name, args),
                     "summary": _result_summary(tc.function.name, result),
+                    # 步骤级可观测：状态、耗时、错误分类（质量报表直接聚合）
+                    "ok": outcome["ok"],
+                    "duration_ms": outcome["duration_ms"],
+                    "error_type": outcome["error_type"],
                 })
-                content = result[:TOOL_RESULT_MAX_CHARS]
+                content = clip_tool_result(result)
                 messages.append(
                     {"role": "tool", "tool_call_id": tc.id, "content": content}
                 )

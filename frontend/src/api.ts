@@ -636,6 +636,12 @@ export interface QualitySummary {
   avg_tokens: number | null;
   avg_rounds: number | null;
   avg_duration_seconds: number | null;
+  tools: {
+    calls: number;
+    success_rate: number | null;
+    invalid_argument_rate: number | null;
+    avg_duration_ms: number | null;
+  };
   conversations: {
     total: number; single_round: number; multi_round: number;
     first_try_resolved_rate: number | null;

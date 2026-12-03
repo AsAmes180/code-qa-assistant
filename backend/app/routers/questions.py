@@ -463,6 +463,10 @@ def _make_event_pusher(question_id: int):
                 "name": ev.get("name", ""),
                 "brief": ev.get("brief", ""),
                 "summary": ev.get("summary", ""),
+                # 步骤级指标：工具是否成功、耗时与错误分类，落进 progress_json 供质量报表聚合
+                "ok": ev.get("ok", True),
+                "duration_ms": ev.get("duration_ms", 0),
+                "error_type": ev.get("error_type"),
                 "tokens": ev.get("tokens", 0),
             })
         elif kind == "info":
